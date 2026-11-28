@@ -81,7 +81,6 @@ class TagCloudTemplateTest(TestCase, BookmarkFactoryMixin, HtmlTestMixin):
             self.setup_tag(name="アヒル"),
             self.setup_tag(name="アキラカ"),
             self.setup_tag(name="ひる"),
-            self.setup_tag(name="アヒル"),
             self.setup_tag(name="오리"),
             self.setup_tag(name="물"),
             self.setup_tag(name="家鴨"),

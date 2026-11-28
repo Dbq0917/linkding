@@ -905,8 +905,12 @@ class QueriesBasicTestCase(TestCase, BookmarkFactoryMixin):
         self.assertCountEqual(list(query), [])
 
     def test_query_bookmark_tags_filter_unread(self):
-        unread_bookmarks = self.setup_numbered_bookmarks(5, unread=True, with_tags=True)
-        read_bookmarks = self.setup_numbered_bookmarks(5, unread=False, with_tags=True)
+        unread_bookmarks = self.setup_numbered_bookmarks(
+            5, unread=True, with_tags=True, tag_prefix="Unread Tag"
+        )
+        read_bookmarks = self.setup_numbered_bookmarks(
+            5, unread=False, with_tags=True, tag_prefix="Read Tag"
+        )
         unread_tags = self.get_tags_from_bookmarks(unread_bookmarks)
         read_tags = self.get_tags_from_bookmarks(read_bookmarks)
 
@@ -1716,26 +1720,35 @@ class QueriesAdvancedSearchTestCase(TestCase, BookmarkFactoryMixin):
         self.user = self.get_or_create_test_user()
         self.profile = self.user.profile
 
+        python_tag = self.setup_tag(name="python")
+        tutorial_tag = self.setup_tag(name="tutorial")
+        java_tag = self.setup_tag(name="java")
+        programming_tag = self.setup_tag(name="programming")
+        deprecated_tag = self.setup_tag(name="deprecated")
+        javascript_tag = self.setup_tag(name="javascript")
+        react_tag = self.setup_tag(name="react")
+        web_tag = self.setup_tag(name="web")
+
         self.python_bookmark = self.setup_bookmark(
             title="Python Tutorial",
-            tags=[self.setup_tag(name="python"), self.setup_tag(name="tutorial")],
+            tags=[python_tag, tutorial_tag],
         )
         self.java_bookmark = self.setup_bookmark(
             title="Java Guide",
-            tags=[self.setup_tag(name="java"), self.setup_tag(name="programming")],
+            tags=[java_tag, programming_tag],
         )
         self.deprecated_python_bookmark = self.setup_bookmark(
             title="Old Python Guide",
-            tags=[self.setup_tag(name="python"), self.setup_tag(name="deprecated")],
+            tags=[python_tag, deprecated_tag],
         )
         self.javascript_tutorial = self.setup_bookmark(
             title="JavaScript Basics",
-            tags=[self.setup_tag(name="javascript"), self.setup_tag(name="tutorial")],
+            tags=[javascript_tag, tutorial_tag],
         )
         self.web_development = self.setup_bookmark(
             title="Web Development with React",
             description="Modern web development",
-            tags=[self.setup_tag(name="react"), self.setup_tag(name="web")],
+            tags=[react_tag, web_tag],
         )
 
     def test_explicit_and_operator(self):
@@ -1883,12 +1896,6 @@ class GetTagsForQueryTestCase(TestCase, BookmarkFactoryMixin):
 
         result = queries.get_tags_for_query(self.user, self.profile, "#python")
         self.assertCountEqual(list(result), [python_tag])
-
-        # having two tags with the same name returns both for now
-        other_python_tag = self.setup_tag(name="python")
-
-        result = queries.get_tags_for_query(self.user, self.profile, "#python")
-        self.assertCountEqual(list(result), [python_tag, other_python_tag])
 
     def test_lax_mode_includes_terms(self):
         python_tag = self.setup_tag(name="python")

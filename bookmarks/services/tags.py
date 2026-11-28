@@ -2,6 +2,7 @@ import logging
 import operator
 
 from django.contrib.auth.models import User
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from bookmarks.models import Tag
@@ -21,7 +22,12 @@ def get_or_create_tag(name: str, user: User):
     except Tag.DoesNotExist:
         tag = Tag(name=name, owner=user)
         tag.date_added = timezone.now()
-        tag.save()
+        try:
+            with transaction.atomic():
+                tag.save()
+        except IntegrityError:
+            # Another process inserted the same case-insensitive name first.
+            return Tag.objects.get(name__iexact=name, owner=user)
         return tag
     except Tag.MultipleObjectsReturned:
         # Legacy databases might contain duplicate tags with different capitalization

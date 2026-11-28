@@ -1,5 +1,7 @@
 import datetime
+from unittest import mock
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -42,14 +44,21 @@ class TagServiceTestCase(TestCase, BookmarkFactoryMixin):
         self.assertEqual(len(tags), 1)
         self.assertEqual(first_tag.id, second_tag.id)
 
-    def test_get_or_create_tag_should_handle_legacy_dbs_with_existing_duplicates(self):
-        first_tag = Tag.objects.create(
-            name="book", date_added=timezone.now(), owner=self.user
-        )
-        Tag.objects.create(name="Book", date_added=timezone.now(), owner=self.user)
-        retrieved_tag = get_or_create_tag("Book", self.user)
+    def test_get_or_create_tag_should_handle_concurrent_insert(self):
+        existing_tag = get_or_create_tag("Book", self.user)
 
-        self.assertEqual(first_tag.id, retrieved_tag.id)
+        with mock.patch.object(
+            Tag.objects, "get", side_effect=[Tag.DoesNotExist, existing_tag]
+        ):
+            retrieved_tag = get_or_create_tag("book", self.user)
+
+        self.assertEqual(existing_tag.id, retrieved_tag.id)
+
+    def test_tag_names_should_be_unique_case_insensitive_per_owner(self):
+        Tag.objects.create(name="Book", date_added=timezone.now(), owner=self.user)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Tag.objects.create(name="book", date_added=timezone.now(), owner=self.user)
 
     def test_get_or_create_tags_should_return_tags(self):
         books_tag = get_or_create_tag("Book", self.user)
