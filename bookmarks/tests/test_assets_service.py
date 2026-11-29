@@ -1,7 +1,9 @@
 import datetime
 import gzip
+import hashlib
 import ipaddress
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -59,6 +61,12 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         if files:
             return files[0]
 
+    def get_content_filename(self, content: bytes | str, compress: bool = True):
+        if isinstance(content, str):
+            content = content.encode()
+        digest = hashlib.sha256(content).hexdigest()
+        return f"{digest}.gz" if compress else digest
+
     def create_mock_pdf_response(self, content=None, content_length=None):
         if content is None:
             content = self.pdf_content
@@ -101,16 +109,16 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
 
         assets.create_snapshot(asset)
 
-        expected_temp_filename = "snapshot_2023-08-11_214511_https___example.com.tmp"
-        expected_temp_filepath = os.path.join(self.assets_dir, expected_temp_filename)
-        expected_filename = "snapshot_2023-08-11_214511_https___example.com.html.gz"
+        expected_filename = self.get_content_filename(self.html_content)
         expected_filepath = os.path.join(self.assets_dir, expected_filename)
 
-        # should call singlefile.create_snapshot with the correct arguments
-        self.mock_singlefile_create_snapshot.assert_called_once_with(
-            "https://example.com",
-            expected_temp_filepath,
+        # should call singlefile.create_snapshot with a temporary file
+        self.mock_singlefile_create_snapshot.assert_called_once()
+        snapshot_url, temp_filepath = (
+            self.mock_singlefile_create_snapshot.call_args.args
         )
+        self.assertEqual(snapshot_url, "https://example.com")
+        self.assertEqual(os.path.dirname(temp_filepath), self.assets_dir)
 
         # should create gzip file in asset folder
         self.assertTrue(os.path.exists(expected_filepath))
@@ -120,7 +128,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
             self.assertEqual(gz_file.read().decode(), self.html_content)
 
         # should remove temporary file
-        self.assertFalse(os.path.exists(expected_temp_filepath))
+        self.assertFalse(os.path.exists(temp_filepath))
 
         # should update asset status and file
         asset.refresh_from_db()
@@ -148,8 +156,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         asset.refresh_from_db()
         self.assertEqual(asset.status, BookmarkAsset.STATUS_FAILURE)
 
-    def test_create_snapshot_truncates_asset_file_name(self):
-        # Create a bookmark with a very long URL
+    def test_create_snapshot_uses_content_addressed_file_name(self):
         long_url = "http://" + "a" * 300 + ".com"
         bookmark = self.setup_bookmark(url=long_url)
 
@@ -159,9 +166,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
 
         saved_file = self.get_saved_snapshot_file()
 
-        self.assertEqual(192, len(saved_file))
-        self.assertTrue(saved_file.startswith("snapshot_"))
-        self.assertTrue(saved_file.endswith("aaaa.html.gz"))
+        self.assertEqual(saved_file, self.get_content_filename(self.html_content))
 
     def test_create_pdf_snapshot(self):
         bookmark = self.setup_bookmark(url="https://example.com/doc.pdf")
@@ -178,9 +183,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
             mock_get.return_value = self.create_mock_pdf_response()
             assets.create_snapshot(asset)
 
-        expected_filename = (
-            "snapshot_2023-08-11_214511_https___example.com_doc.pdf.pdf.gz"
-        )
+        expected_filename = self.get_content_filename(self.pdf_content)
         expected_filepath = os.path.join(self.assets_dir, expected_filename)
 
         # should create gzip file in asset folder
@@ -398,9 +401,8 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         saved_file_name = self.get_saved_snapshot_file()
         self.assertIsNotNone(saved_file_name)
 
-        # verify file name
-        self.assertTrue(saved_file_name.startswith("snapshot_"))
-        self.assertTrue(saved_file_name.endswith("_https___example.com.html.gz"))
+        # file is named after its content
+        self.assertEqual(saved_file_name, self.get_content_filename(self.html_content))
 
         # gzip file should contain the correct content
         with gzip.open(os.path.join(self.assets_dir, saved_file_name), "rb") as gz_file:
@@ -433,8 +435,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         # asset is not saved to the database
         self.assertIsNone(BookmarkAsset.objects.first())
 
-    def test_upload_snapshot_truncates_asset_file_name(self):
-        # Create a bookmark with a very long URL
+    def test_upload_snapshot_uses_content_addressed_file_name(self):
         long_url = "http://" + "a" * 300 + ".com"
         bookmark = self.setup_bookmark(url=long_url)
 
@@ -442,9 +443,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
 
         saved_file = self.get_saved_snapshot_file()
 
-        self.assertEqual(192, len(saved_file))
-        self.assertTrue(saved_file.startswith("snapshot_"))
-        self.assertTrue(saved_file.endswith("aaaa.html.gz"))
+        self.assertEqual(saved_file, self.get_content_filename(self.html_content))
 
     @disable_logging
     def test_upload_asset(self):
@@ -461,9 +460,8 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         saved_file_name = self.get_saved_snapshot_file()
         self.assertIsNotNone(upload_file)
 
-        # verify file name
-        self.assertTrue(saved_file_name.startswith("upload_"))
-        self.assertTrue(saved_file_name.endswith("_test_file.txt.gz"))
+        # file is named after its content
+        self.assertEqual(saved_file_name, self.get_content_filename(file_content))
 
         # file should contain the correct content
         self.assertEqual(self.read_asset_file(asset), file_content)
@@ -498,9 +496,11 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         saved_file_name = self.get_saved_snapshot_file()
         self.assertIsNotNone(upload_file)
 
-        # verify file name
-        self.assertTrue(saved_file_name.startswith("upload_"))
-        self.assertTrue(saved_file_name.endswith("_test_file.html.gz"))
+        # already-gzipped uploads are stored as-is and named after those bytes
+        self.assertEqual(
+            saved_file_name,
+            self.get_content_filename(file_content, compress=False),
+        )
 
         # file should contain the correct content
         self.assertEqual(self.read_asset_file(asset), file_content)
@@ -521,8 +521,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         self.assertGreater(bookmark.date_modified, initial_modified)
 
     @disable_logging
-    def test_upload_asset_truncates_asset_file_name(self):
-        # Create a bookmark with a very long URL
+    def test_upload_asset_uses_content_addressed_file_name(self):
         long_file_name = "a" * 300 + ".txt"
         bookmark = self.setup_bookmark()
 
@@ -535,9 +534,7 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
 
         saved_file = self.get_saved_snapshot_file()
 
-        self.assertEqual(192, len(saved_file))
-        self.assertTrue(saved_file.startswith("upload_"))
-        self.assertTrue(saved_file.endswith("aaaa.txt.gz"))
+        self.assertEqual(saved_file, self.get_content_filename(file_content))
 
     @disable_logging
     def test_upload_asset_with_non_ascii_file_name(self):
@@ -552,13 +549,96 @@ class AssetServiceTestCase(TestCase, BookmarkFactoryMixin):
         # on-disk file name must be ASCII-safe so it can be written regardless
         # of the filesystem encoding / locale
         saved_file_name = self.get_saved_snapshot_file()
-        self.assertTrue(saved_file_name.isascii())
-        self.assertTrue(saved_file_name.startswith("upload_"))
-        self.assertTrue(saved_file_name.endswith("_explod_r.html.gz"))
+        self.assertEqual(saved_file_name, self.get_content_filename(file_content))
 
         # display name keeps the original file name with non-ASCII characters
         self.assertEqual(asset.display_name, "explodér.html")
         self.assertEqual(asset.file, saved_file_name)
+
+    def test_upload_snapshot_deduplicates_identical_content(self):
+        bookmark1 = self.setup_bookmark(url="https://example.com/one")
+        bookmark2 = self.setup_bookmark(url="https://example.com/two")
+        content = self.html_content.encode()
+
+        asset1 = assets.upload_snapshot(bookmark1, content)
+        asset2 = assets.upload_snapshot(bookmark2, content)
+
+        self.assertEqual(asset1.file, asset2.file)
+        self.assertEqual(os.listdir(self.assets_dir), [asset1.file])
+        self.assertEqual(self.read_asset_file(asset1), content)
+        self.assertEqual(self.read_asset_file(asset2), content)
+
+    def test_create_snapshot_deduplicates_identical_content(self):
+        bookmark = self.setup_bookmark(url="https://example.com")
+        asset1 = assets.create_snapshot_asset(bookmark)
+        asset1.save()
+        asset2 = assets.create_snapshot_asset(bookmark)
+        asset2.save()
+
+        assets.create_snapshot(asset1)
+        assets.create_snapshot(asset2)
+
+        asset1.refresh_from_db()
+        asset2.refresh_from_db()
+        self.assertEqual(asset1.file, asset2.file)
+        self.assertEqual(os.listdir(self.assets_dir), [asset1.file])
+
+    @disable_logging
+    def test_upload_asset_deduplicates_identical_content(self):
+        bookmark1 = self.setup_bookmark()
+        bookmark2 = self.setup_bookmark()
+        content = b"identical upload content"
+
+        asset1 = assets.upload_asset(
+            bookmark1,
+            SimpleUploadedFile("first.txt", content, content_type="text/plain"),
+        )
+        asset2 = assets.upload_asset(
+            bookmark2,
+            SimpleUploadedFile("second.txt", content, content_type="text/plain"),
+        )
+
+        self.assertEqual(asset1.file, asset2.file)
+        self.assertEqual(os.listdir(self.assets_dir), [asset1.file])
+        self.assertEqual(self.read_asset_file(asset1), content)
+        self.assertEqual(self.read_asset_file(asset2), content)
+
+    @disable_logging
+    def test_remove_asset_keeps_shared_file_until_last_reference(self):
+        bookmark1 = self.setup_bookmark()
+        bookmark2 = self.setup_bookmark()
+        content = b"shared content"
+        asset1 = assets.upload_asset(
+            bookmark1,
+            SimpleUploadedFile("first.txt", content, content_type="text/plain"),
+        )
+        asset2 = assets.upload_asset(
+            bookmark2,
+            SimpleUploadedFile("second.txt", content, content_type="text/plain"),
+        )
+        filepath = os.path.join(self.assets_dir, asset1.file)
+
+        assets.remove_asset(asset1)
+        self.assertTrue(os.path.exists(filepath))
+
+        assets.remove_asset(asset2)
+        self.assertFalse(os.path.exists(filepath))
+
+    def test_store_content_concurrently_publishes_single_file(self):
+        content = b"<html>concurrent content</html>"
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            filenames = list(
+                executor.map(
+                    lambda _: assets._store_content([content], compress=True),
+                    range(16),
+                )
+            )
+
+        self.assertEqual(len(set(filenames)), 1)
+        self.assertEqual(os.listdir(self.assets_dir), [filenames[0]])
+        with gzip.open(os.path.join(self.assets_dir, filenames[0]), "rb") as file:
+            self.assertEqual(file.read(), content)
 
     @disable_logging
     def test_upload_asset_failure(self):

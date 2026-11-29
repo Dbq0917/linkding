@@ -1,7 +1,10 @@
+import contextlib
 import gzip
+import hashlib
 import logging
 import os
-import shutil
+import tempfile
+from collections.abc import Iterable, Iterator
 from typing import BinaryIO
 from wsgiref.util import FileWrapper
 
@@ -17,8 +20,6 @@ from bookmarks.services.website_loader import (
     fake_request_headers,
     is_pdf_content_type,
 )
-
-MAX_ASSET_FILENAME_LENGTH = 192
 
 logger = logging.getLogger(__name__)
 
@@ -58,21 +59,19 @@ def create_snapshot(asset: BookmarkAsset):
 
 def _create_html_snapshot(asset: BookmarkAsset):
     # Create snapshot into temporary file
-    temp_filename = _generate_asset_filename(asset, asset.bookmark.url, "tmp")
-    temp_filepath = os.path.join(settings.LD_ASSET_FOLDER, temp_filename)
-    singlefile.create_snapshot(asset.bookmark.url, temp_filepath)
+    fd, temp_filepath = tempfile.mkstemp(
+        prefix=".snapshot-", suffix=".tmp", dir=settings.LD_ASSET_FOLDER
+    )
+    os.close(fd)
 
-    # Store as gzip in asset folder
-    filename = _generate_asset_filename(asset, asset.bookmark.url, "html.gz")
-    filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
-    with (
-        open(temp_filepath, "rb") as temp_file,
-        gzip.open(filepath, "wb") as gz_file,
-    ):
-        shutil.copyfileobj(temp_file, gz_file)
+    try:
+        singlefile.create_snapshot(asset.bookmark.url, temp_filepath)
 
-    # Remove temporary file
-    os.remove(temp_filepath)
+        with open(temp_filepath, "rb") as temp_file:
+            filename = _store_content(_iter_file_chunks(temp_file), compress=True)
+    finally:
+        if os.path.exists(temp_filepath):
+            os.remove(temp_filepath)
 
     # Update display name for HTML
     timestamp = formats.date_format(asset.date_created, "SHORT_DATE_FORMAT")
@@ -94,44 +93,43 @@ def _create_pdf_snapshot(asset: BookmarkAsset):
     max_size = settings.LD_SNAPSHOT_PDF_MAX_SIZE
 
     # Download PDF to temporary file
-    temp_filename = _generate_asset_filename(asset, url, "tmp")
-    temp_filepath = os.path.join(settings.LD_ASSET_FOLDER, temp_filename)
+    fd, temp_filepath = tempfile.mkstemp(
+        prefix=".snapshot-", suffix=".tmp", dir=settings.LD_ASSET_FOLDER
+    )
+    os.close(fd)
 
     headers = fake_request_headers()
     timeout = 60
 
-    with http_client.get(
-        url, headers=headers, stream=True, timeout=timeout
-    ) as response:
-        response.raise_for_status()
+    try:
+        with http_client.get(
+            url, headers=headers, stream=True, timeout=timeout
+        ) as response:
+            response.raise_for_status()
 
-        # Check Content-Length header if available
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > max_size:
-            raise PdfTooLargeError(
-                f"PDF size ({content_length} bytes) exceeds limit ({max_size} bytes)"
-            )
+            # Check Content-Length header if available
+            content_length = response.headers.get("Content-Length")
+            if content_length and int(content_length) > max_size:
+                raise PdfTooLargeError(
+                    f"PDF size ({content_length} bytes) exceeds limit ({max_size} bytes)"
+                )
 
-        # Download in chunks, tracking size
-        downloaded_size = 0
-        with open(temp_filepath, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                downloaded_size += len(chunk)
-                if downloaded_size > max_size:
-                    raise PdfTooLargeError(f"PDF size exceeds limit ({max_size} bytes)")
-                f.write(chunk)
+            # Download in chunks, tracking size
+            downloaded_size = 0
+            with open(temp_filepath, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    downloaded_size += len(chunk)
+                    if downloaded_size > max_size:
+                        raise PdfTooLargeError(
+                            f"PDF size exceeds limit ({max_size} bytes)"
+                        )
+                    f.write(chunk)
 
-    # Store as gzip in asset folder
-    filename = _generate_asset_filename(asset, url, "pdf.gz")
-    filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
-    with (
-        open(temp_filepath, "rb") as temp_file,
-        gzip.open(filepath, "wb") as gz_file,
-    ):
-        shutil.copyfileobj(temp_file, gz_file)
-
-    # Remove temporary file
-    os.remove(temp_filepath)
+        with open(temp_filepath, "rb") as temp_file:
+            filename = _store_content(_iter_file_chunks(temp_file), compress=True)
+    finally:
+        if os.path.exists(temp_filepath):
+            os.remove(temp_filepath)
 
     # Update display name for PDF
     timestamp = formats.date_format(asset.date_created, "SHORT_DATE_FORMAT")
@@ -150,11 +148,7 @@ def _create_pdf_snapshot(asset: BookmarkAsset):
 
 def upload_snapshot(bookmark: Bookmark, html: bytes):
     asset = create_snapshot_asset(bookmark)
-    filename = _generate_asset_filename(asset, asset.bookmark.url, "html.gz")
-    filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
-
-    with gzip.open(filepath, "wb") as gz_file:
-        gz_file.write(html)
+    filename = _store_content([html], compress=True)
 
     # Only save the asset if the file was written successfully
     timestamp = formats.date_format(asset.date_created, "SHORT_DATE_FORMAT")
@@ -184,28 +178,18 @@ def upload_asset(bookmark: Bookmark, upload_file: UploadedFile):
             status=BookmarkAsset.STATUS_COMPLETE,
             gzip=False,
         )
-        name, extension = os.path.splitext(upload_file.name)
 
         # automatically gzip the file if it is not already gzipped
         if upload_file.content_type != "application/gzip":
-            filename = _generate_asset_filename(
-                asset, name, extension.lstrip(".") + ".gz"
-            )
-            filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
-            with gzip.open(filepath, "wb", compresslevel=9) as f:
-                for chunk in upload_file.chunks():
-                    f.write(chunk)
+            filename = _store_content(upload_file.chunks(), compress=True)
             asset.gzip = True
             asset.file = filename
-            asset.file_size = os.path.getsize(filepath)
         else:
-            filename = _generate_asset_filename(asset, name, extension.lstrip("."))
-            filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
-            with open(filepath, "wb") as f:
-                for chunk in upload_file.chunks():
-                    f.write(chunk)
+            filename = _store_content(upload_file.chunks(), compress=False)
             asset.file = filename
-            asset.file_size = upload_file.size
+
+        filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
+        asset.file_size = os.path.getsize(filepath)
 
         asset.save()
 
@@ -285,23 +269,36 @@ def remove_asset(asset: BookmarkAsset):
     bookmark.save()
 
 
-def _generate_asset_filename(
-    asset: BookmarkAsset, filename: str, extension: str
-) -> str:
-    def sanitize_char(char):
-        if (char.isascii() and char.isalnum()) or char in ("-", "_", "."):
-            return char
+def _iter_file_chunks(file: BinaryIO) -> Iterator[bytes]:
+    while chunk := file.read(1024 * 1024):
+        yield chunk
+
+
+def _store_content(chunks: Iterable[bytes], compress: bool) -> str:
+    fd, temp_filepath = tempfile.mkstemp(
+        prefix=".asset-", suffix=".tmp", dir=settings.LD_ASSET_FOLDER
+    )
+    os.close(fd)
+
+    digest = hashlib.sha256()
+    try:
+        if compress:
+            with gzip.open(temp_filepath, "wb", compresslevel=9) as file:
+                for chunk in chunks:
+                    digest.update(chunk)
+                    file.write(chunk)
         else:
-            return "_"
+            with open(temp_filepath, "wb") as file:
+                for chunk in chunks:
+                    digest.update(chunk)
+                    file.write(chunk)
 
-    formatted_datetime = asset.date_created.strftime("%Y-%m-%d_%H%M%S")
-    sanitized_filename = "".join(sanitize_char(char) for char in filename)
-
-    # Calculate the length of fixed parts of the final filename
-    non_filename_length = len(f"{asset.asset_type}_{formatted_datetime}_.{extension}")
-    # Calculate the maximum length for the dynamic part of the filename
-    max_filename_length = MAX_ASSET_FILENAME_LENGTH - non_filename_length
-    # Truncate the filename if necessary
-    sanitized_filename = sanitized_filename[:max_filename_length]
-
-    return f"{asset.asset_type}_{formatted_datetime}_{sanitized_filename}.{extension}"
+        filename = f"{digest.hexdigest()}.gz" if compress else digest.hexdigest()
+        filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
+        with contextlib.suppress(FileExistsError):
+            # Linking is atomic: concurrent writers can only publish one file
+            # for a given content hash, and every published file is complete.
+            os.link(temp_filepath, filepath)
+        return filename
+    finally:
+        os.remove(temp_filepath)

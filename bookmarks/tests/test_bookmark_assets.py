@@ -66,6 +66,24 @@ class BookmarkAssetsTestCase(TestCase, BookmarkFactoryMixin):
             os.path.exists(os.path.join(settings.LD_ASSET_FOLDER, asset3.file))
         )
 
+    def test_delete_bookmark_keeps_shared_asset_file(self):
+        bookmark1 = self.setup_bookmark()
+        bookmark2 = self.setup_bookmark()
+        filename = "shared.html.gz"
+        self.setup_asset_file(filename)
+        asset1 = self.setup_asset(bookmark=bookmark1, file=filename, gzip=True)
+        asset2 = self.setup_asset(bookmark=bookmark2, file=filename, gzip=True)
+        filepath = os.path.join(settings.LD_ASSET_FOLDER, filename)
+
+        bookmark1.delete()
+
+        self.assertFalse(BookmarkAsset.objects.filter(id=asset1.id).exists())
+        self.assertTrue(BookmarkAsset.objects.filter(id=asset2.id).exists())
+        self.assertTrue(os.path.exists(filepath))
+
+        bookmark2.delete()
+        self.assertFalse(os.path.exists(filepath))
+
     def test_save_updates_file_size(self):
         # File does not exist initially
         bookmark = self.setup_bookmark()

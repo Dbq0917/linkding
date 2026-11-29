@@ -171,13 +171,20 @@ class BookmarkAsset(models.Model):
 
 @receiver(post_delete, sender=BookmarkAsset)
 def bookmark_asset_deleted(sender, instance, **kwargs):
-    if instance.file:
-        filepath = os.path.join(settings.LD_ASSET_FOLDER, instance.file)
-        if os.path.isfile(filepath):
-            try:
-                os.remove(filepath)
-            except Exception as error:
-                logger.error(f"Failed to delete asset file: {filepath}", exc_info=error)
+    if not instance.file:
+        return
+
+    # Assets with identical content share the same file. Only remove it once
+    # no other asset records reference it anymore.
+    if sender.objects.filter(file=instance.file).exists():
+        return
+
+    filepath = os.path.join(settings.LD_ASSET_FOLDER, instance.file)
+    if os.path.isfile(filepath):
+        try:
+            os.remove(filepath)
+        except Exception as error:
+            logger.error(f"Failed to delete asset file: {filepath}", exc_info=error)
 
 
 class BookmarkBundle(models.Model):
