@@ -232,7 +232,7 @@ def _refresh_metadata_task(bookmark_id: int):
 
     logger.info(f"Refresh metadata for bookmark. url={bookmark.url}")
 
-    metadata = load_website_metadata(bookmark.url)
+    metadata = load_website_metadata(bookmark.url, ignore_cache=True)
     if metadata.title:
         bookmark.title = metadata.title
     if metadata.description:

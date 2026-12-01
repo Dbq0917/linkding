@@ -7,7 +7,7 @@ from huey.contrib.djhuey import HUEY as huey
 from waybackpy.exceptions import WaybackError
 
 from bookmarks.models import BookmarkAsset, UserProfile
-from bookmarks.services import tasks
+from bookmarks.services import tasks, website_loader
 from bookmarks.services.website_loader import WebsiteMetadata
 from bookmarks.tests.helpers import BookmarkFactoryMixin
 
@@ -845,3 +845,69 @@ class BookmarkTasksTestCase(TestCase, BookmarkFactoryMixin):
             bookmark.refresh_from_db()
             self.assertEqual(bookmark.title, "New title")
             self.assertEqual(bookmark.description, "New description")
+
+    def test_refresh_metadata_updates_database_and_cache_but_not_other_urls(self):
+        website_loader._load_website_metadata_cached.cache_clear()
+        self.addCleanup(website_loader._load_website_metadata_cached.cache_clear)
+
+        bookmark = self.setup_bookmark(
+            url="https://example.com/refreshed-page",
+            title="Old title from first scrape",
+            description="Old description",
+        )
+        other_bookmark = self.setup_bookmark(
+            url="https://example.com/other-page",
+            title="Other bookmark title",
+        )
+
+        titles = {
+            bookmark.url: "Old title from first scrape",
+            other_bookmark.url: "Other bookmark title",
+        }
+        fetch_counts = {bookmark.url: 0, other_bookmark.url: 0}
+
+        def render_html(url):
+            return (
+                "<!DOCTYPE html><html><head>"
+                f"<title>{titles[url]}</title>"
+                '<meta name="description" content="Page description">'
+                "</head><body></body></html>"
+            )
+
+        def mock_load_page(url):
+            fetch_counts[url] += 1
+            return render_html(url)
+
+        with mock.patch(
+            "bookmarks.services.website_loader.load_page",
+            side_effect=mock_load_page,
+        ):
+            self.assertEqual(
+                website_loader.load_website_metadata(bookmark.url).title,
+                "Old title from first scrape",
+            )
+            self.assertEqual(
+                website_loader.load_website_metadata(other_bookmark.url).title,
+                "Other bookmark title",
+            )
+            self.assertEqual(fetch_counts[bookmark.url], 1)
+            self.assertEqual(fetch_counts[other_bookmark.url], 1)
+
+            titles[bookmark.url] = "New title after refresh"
+
+            tasks._refresh_metadata_task(bookmark.id)
+
+            bookmark.refresh_from_db()
+            self.assertEqual(bookmark.title, "New title after refresh")
+
+            self.assertEqual(
+                website_loader.load_website_metadata(bookmark.url).title,
+                "New title after refresh",
+            )
+            self.assertEqual(fetch_counts[bookmark.url], 2)
+
+            self.assertEqual(
+                website_loader.load_website_metadata(other_bookmark.url).title,
+                "Other bookmark title",
+            )
+            self.assertEqual(fetch_counts[other_bookmark.url], 1)

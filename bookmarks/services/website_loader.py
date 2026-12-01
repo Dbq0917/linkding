@@ -1,6 +1,6 @@
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass
-from functools import lru_cache
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -28,17 +28,52 @@ class WebsiteMetadata:
         }
 
 
+METADATA_CACHE_MAX_SIZE = 10
+
+
+class _MetadataCache:
+    """
+    Bounded LRU cache for website metadata.
+
+    Caching metadata avoids scraping again when saving bookmarks, in case the
+    metadata was already scraped to show preview values in the bookmark form.
+    Unlike functools.lru_cache, individual entries can be replaced, so an
+    explicit metadata refresh can update the cached value for its URL without
+    dropping cached metadata for other URLs.
+    """
+
+    def __init__(self, maxsize: int = METADATA_CACHE_MAX_SIZE):
+        self.maxsize = maxsize
+        self._entries: OrderedDict[str, WebsiteMetadata] = OrderedDict()
+
+    def __call__(self, url: str) -> WebsiteMetadata:
+        if url in self._entries:
+            self._entries.move_to_end(url)
+            return self._entries[url]
+
+        metadata = _load_website_metadata(url)
+        self.set(url, metadata)
+        return metadata
+
+    def set(self, url: str, metadata: WebsiteMetadata):
+        self._entries[url] = metadata
+        self._entries.move_to_end(url)
+        while len(self._entries) > self.maxsize:
+            self._entries.popitem(last=False)
+
+    def cache_clear(self):
+        self._entries.clear()
+
+
+_load_website_metadata_cached = _MetadataCache(maxsize=METADATA_CACHE_MAX_SIZE)
+
+
 def load_website_metadata(url: str, ignore_cache: bool = False):
     if ignore_cache:
-        return _load_website_metadata(url)
+        metadata = _load_website_metadata(url)
+        _load_website_metadata_cached.set(url, metadata)
+        return metadata
     return _load_website_metadata_cached(url)
-
-
-# Caching metadata avoids scraping again when saving bookmarks, in case the
-# metadata was already scraped to show preview values in the bookmark form
-@lru_cache(maxsize=10)
-def _load_website_metadata_cached(url: str):
-    return _load_website_metadata(url)
 
 
 def _load_website_metadata(url: str):
