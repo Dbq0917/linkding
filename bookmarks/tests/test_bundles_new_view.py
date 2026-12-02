@@ -56,16 +56,16 @@ class BundleNewViewTestCase(TestCase, BookmarkFactoryMixin, HtmlTestMixin):
         form_data_2 = self.create_form_data({"name": "Bundle 2"})
         self.client.post(reverse("linkding:bundles.new"), form_data_2)
         bundle2 = BookmarkBundle.objects.get(name="Bundle 2")
-        self.assertEqual(bundle2.order, 1)
+        self.assertEqual(bundle2.order, 1000)
 
         # Create another bundle with a higher order
-        self.setup_bundle(order=5)
+        self.setup_bundle(order=5000)
 
         # Create third bundle
         form_data_3 = self.create_form_data({"name": "Bundle 3"})
         self.client.post(reverse("linkding:bundles.new"), form_data_3)
         bundle3 = BookmarkBundle.objects.get(name="Bundle 3")
-        self.assertEqual(bundle3.order, 6)
+        self.assertEqual(bundle3.order, 6000)
 
     def test_incrementing_order_ignores_other_user_bookmark(self):
         other_user = self.setup_user()

@@ -217,6 +217,14 @@ class BookmarkBundle(models.Model):
     date_modified = models.DateTimeField(auto_now=True, null=False)
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "order"],
+                name="unique_bookmark_bundle_order_per_owner",
+            )
+        ]
+
     def __str__(self):
         return self.name
 

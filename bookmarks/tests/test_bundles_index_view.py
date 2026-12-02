@@ -2,6 +2,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from bookmarks.models import BookmarkBundle
+from bookmarks.services.bundles import BUNDLE_ORDER_STEP
 from bookmarks.tests.helpers import BookmarkFactoryMixin
 from bookmarks.utils import app_version
 
@@ -93,7 +94,7 @@ class BundleIndexViewTestCase(TestCase, BookmarkFactoryMixin):
 
         self.assertFalse(BookmarkBundle.objects.filter(id=bundle.id).exists())
 
-    def test_remove_bundle_updates_order(self):
+    def test_remove_bundle_does_not_update_remaining_orders(self):
         bundle1 = self.setup_bundle(name="Bundle 1", order=0)
         bundle2 = self.setup_bundle(name="Bundle 2", order=1)
         bundle3 = self.setup_bundle(name="Bundle 3", order=2)
@@ -104,6 +105,10 @@ class BundleIndexViewTestCase(TestCase, BookmarkFactoryMixin):
         )
 
         self.assertBundleOrder([bundle1, bundle3])
+        bundle1.refresh_from_db()
+        bundle3.refresh_from_db()
+        self.assertEqual(bundle1.order, 0)
+        self.assertEqual(bundle3.order, 2)
 
     def test_remove_other_user_bundle(self):
         other_user = self.setup_user(name="otheruser")
@@ -122,9 +127,12 @@ class BundleIndexViewTestCase(TestCase, BookmarkFactoryMixin):
             user = self.user
         actual_bundles = BookmarkBundle.objects.filter(owner=user).order_by("order")
         self.assertEqual(len(actual_bundles), len(expected_bundles))
+        orders = []
         for i, bundle in enumerate(expected_bundles):
             self.assertEqual(actual_bundles[i].id, bundle.id)
-            self.assertEqual(actual_bundles[i].order, i)
+            orders.append(actual_bundles[i].order)
+        self.assertEqual(orders, sorted(orders))
+        self.assertEqual(len(orders), len(set(orders)))
 
     def move_bundle(self, bundle: BookmarkBundle, position: int):
         return self.client.post(
@@ -148,6 +156,40 @@ class BundleIndexViewTestCase(TestCase, BookmarkFactoryMixin):
 
         self.move_bundle(bundle1, 2)
         self.assertBundleOrder([bundle2, bundle3, bundle1])
+
+    def test_move_bundle_only_updates_moved_bundle_order(self):
+        bundle1 = self.setup_bundle(name="Bundle 1", order=0)
+        bundle2 = self.setup_bundle(name="Bundle 2", order=BUNDLE_ORDER_STEP)
+        bundle3 = self.setup_bundle(name="Bundle 3", order=BUNDLE_ORDER_STEP * 2)
+        bundle4 = self.setup_bundle(name="Bundle 4", order=BUNDLE_ORDER_STEP * 3)
+
+        self.move_bundle(bundle1, 2)
+
+        self.assertBundleOrder([bundle2, bundle3, bundle1, bundle4])
+        for bundle in [bundle2, bundle3, bundle4]:
+            bundle.refresh_from_db()
+        bundle1.refresh_from_db()
+        self.assertEqual(bundle1.order, 2500)
+        self.assertEqual(bundle2.order, BUNDLE_ORDER_STEP)
+        self.assertEqual(bundle3.order, BUNDLE_ORDER_STEP * 2)
+        self.assertEqual(bundle4.order, BUNDLE_ORDER_STEP * 3)
+
+    def test_move_bundle_reindexes_when_there_is_no_gap(self):
+        bundle1 = self.setup_bundle(name="Bundle 1", order=0)
+        bundle2 = self.setup_bundle(name="Bundle 2", order=1)
+        bundle3 = self.setup_bundle(name="Bundle 3", order=2)
+        bundle4 = self.setup_bundle(name="Bundle 4", order=3)
+
+        self.move_bundle(bundle1, 1)
+
+        self.assertBundleOrder([bundle2, bundle1, bundle3, bundle4])
+        actual_bundles = list(
+            BookmarkBundle.objects.filter(owner=self.user).order_by("order")
+        )
+        self.assertEqual(
+            [bundle.order for bundle in actual_bundles],
+            [index * BUNDLE_ORDER_STEP for index in range(4)],
+        )
 
     def test_move_bundle_response(self):
         bundle1 = self.setup_bundle(name="Bundle 1", order=0)

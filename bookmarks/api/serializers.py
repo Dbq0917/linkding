@@ -61,6 +61,18 @@ class BookmarkBundleSerializer(serializers.ModelSerializer):
         bundle.order = validated_data.get("order", None)
         return bundles.create_bundle(bundle, self.context["user"])
 
+    def validate_order(self, order):
+        queryset = BookmarkBundle.objects.filter(
+            owner=self.context["user"], order=order
+        )
+        if self.instance is not None:
+            queryset = queryset.exclude(pk=self.instance.pk)
+        if queryset.exists():
+            raise serializers.ValidationError(
+                "A bundle with this order already exists."
+            )
+        return order
+
 
 class BookmarkSerializer(serializers.ModelSerializer):
     class Meta:

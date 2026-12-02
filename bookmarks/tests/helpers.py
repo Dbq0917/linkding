@@ -9,6 +9,7 @@ from unittest import TestCase
 
 from bs4 import BeautifulSoup
 from django.conf import settings
+from django.db.models import Max
 from django.test import override_settings
 from django.utils import timezone
 from django.utils.crypto import get_random_string
@@ -23,6 +24,7 @@ from bookmarks.models import (
     Tag,
     User,
 )
+from bookmarks.services.bundles import BUNDLE_ORDER_STEP
 
 
 class BookmarkFactoryMixin:
@@ -181,12 +183,17 @@ class BookmarkFactoryMixin:
         excluded_tags: str = "",
         filter_unread: str = BookmarkBundle.FILTER_STATE_OFF,
         filter_shared: str = BookmarkBundle.FILTER_STATE_OFF,
-        order: int = 0,
+        order: int = None,
     ):
         if user is None:
             user = self.get_or_create_test_user()
         if not name:
             name = get_random_string(length=32)
+        if order is None:
+            max_order = BookmarkBundle.objects.filter(owner=user).aggregate(
+                Max("order")
+            )["order__max"]
+            order = 0 if max_order is None else max_order + BUNDLE_ORDER_STEP
         bundle = BookmarkBundle(
             name=name,
             owner=user,
